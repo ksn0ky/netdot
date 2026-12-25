@@ -1,0 +1,64 @@
+# Intel / Apple シリコン両対応の netdot.app をビルドして zip にし、
+# GitHub のリリースに添付する。Actions タブの「Run workflow」でバージョンを
+# 入れて実行するか、v で始まるタグを push すると動く。
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "バージョン（例: 1.0.0）"
+        required: true
+        default: "1.0.0"
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build netdot.app (universal)
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -e
+          if [ -n "${INPUT_VERSION}" ]; then VERSION="${INPUT_VERSION#v}"; else VERSION="${GITHUB_REF_NAME#v}"; fi
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+          APP=build/netdot.app
+          mkdir -p "$APP/Contents/MacOS"
+          swiftc -O -target arm64-apple-macos13  -o build/netdot-arm64  main.swift
+          swiftc -O -target x86_64-apple-macos13 -o build/netdot-x86_64 main.swift
+          lipo -create -output "$APP/Contents/MacOS/netdot" build/netdot-arm64 build/netdot-x86_64
+          cat > "$APP/Contents/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>CFBundleIdentifier</key><string>local.netdot</string>
+          <key>CFBundleName</key><string>netdot</string>
+          <key>CFBundleExecutable</key><string>netdot</string>
+          <key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+          <key>CFBundleVersion</key><string>${VERSION}</string>
+          <key>LSUIElement</key><true/>
+          <key>LSMinimumSystemVersion</key><string>13.0</string>
+          </dict></plist>
+          PLIST
+          codesign --force -s - "$APP"
+          codesign --verify --strict "$APP"
+          lipo -info "$APP/Contents/MacOS/netdot"
+          ditto -c -k --keepParent "$APP" "netdot-${VERSION}.zip"
+          echo "ZIP=netdot-${VERSION}.zip" >> "$GITHUB_ENV"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v${VERSION}" "$ZIP" \
+            --target "$GITHUB_SHA" \
+            --title "netdot ${VERSION}" \
+            --notes-file .github/release-notes.md
